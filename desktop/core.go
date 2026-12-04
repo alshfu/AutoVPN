@@ -72,6 +72,7 @@ type Settings struct {
 	SkipRU        bool       `json:"skipRU"`
 	APISecret     string     `json:"apiSecret"`
 	SystemProxyOn bool       `json:"systemProxyOn"`
+	TunnelMode    string     `json:"tunnelMode"` // tun | socks
 	SingboxPath   string     `json:"singboxPath,omitempty"`
 	ProxyPort     int        `json:"proxyPort"`
 	APIPort       int        `json:"apiPort"`
@@ -86,8 +87,13 @@ func randomSecret() string {
 
 func defaultSettings() Settings {
 	return Settings{
+		Subscriptions: []SubEntry{{
+			Name: "4Diana", Enabled: true,
+			URL: "https://raw.githubusercontent.com/EEvanescence/4Diana/main/By-protocol/vless.txt",
+		}},
 		MinChannels: 4, SkipRU: true, APISecret: randomSecret(),
-		ProxyPort: 2080, APIPort: 9092, WebPort: 2082,
+		TunnelMode: "tun",
+		ProxyPort:  2080, APIPort: 9092, WebPort: 2082,
 	}
 }
 
@@ -111,6 +117,30 @@ func loadSettings() Settings {
 	}
 	if s.WebPort == 0 {
 		s.WebPort = 2082
+	}
+	if s.TunnelMode != "socks" {
+		s.TunnelMode = "tun"
+	}
+	diana := "https://raw.githubusercontent.com/EEvanescence/4Diana/main/By-protocol/vless.txt"
+	if len(s.Subscriptions) == 0 {
+		s.Subscriptions = defaultSettings().Subscriptions
+	} else {
+		found := -1
+		for i, sub := range s.Subscriptions {
+			if sub.URL == diana {
+				found = i
+				break
+			}
+		}
+		if found < 0 {
+			s.Subscriptions = append([]SubEntry{{Name: "4Diana", URL: diana, Enabled: true}}, s.Subscriptions...)
+		} else if found > 0 {
+			item := s.Subscriptions[found]
+			item.Enabled = true
+			s.Subscriptions = append([]SubEntry{item}, append(s.Subscriptions[:found], s.Subscriptions[found+1:]...)...)
+		} else {
+			s.Subscriptions[0].Enabled = true
+		}
 	}
 	return s
 }
@@ -138,6 +168,7 @@ type Channel struct {
 	Path       string `json:"path"`
 	HostHeader string `json:"hostHeader"`
 	Service    string `json:"service"`
+	Mode       string `json:"mode"`
 	Port       int    `json:"port"`
 }
 
@@ -181,20 +212,35 @@ func parseVless(link string, existing map[string]bool, skipRU bool) *Channel {
 	c.SID = q.Get("sid")
 	if fp := strings.ToLower(q.Get("fp")); knownFP[fp] {
 		c.FP = fp
+	} else if fp := strings.ToLower(q.Get("fp")); fp == "unsafe" || fp == "none" {
+		c.FP = "chrome"
 	}
 	c.Net = strings.ToLower(q.Get("type"))
-	if c.Net == "" {
+	if c.Net == "" || c.Net == "raw" {
 		c.Net = "tcp"
+	} else if c.Net == "http_upgrade" {
+		c.Net = "httpupgrade"
+	} else if c.Net == "splithttp" {
+		c.Net = "xhttp"
+	} else if c.Net != "tcp" && c.Net != "ws" && c.Net != "grpc" && c.Net != "httpupgrade" && c.Net != "xhttp" {
+		return nil
 	}
 	c.Path = q.Get("path")
 	c.HostHeader = q.Get("host")
 	c.Service = q.Get("serviceName")
+	c.Mode = q.Get("mode")
+	if c.Net == "xhttp" && c.Mode == "" {
+		c.Mode = "auto"
+	}
 
 	tag := strings.TrimSpace(u.Fragment)
 	if tag == "" {
 		tag = fmt.Sprintf("%s:%d", host, port)
 	}
-	tag = strings.ReplaceAll(tag, `"`, "")
+	if dec, err := url.QueryUnescape(tag); err == nil {
+		tag = dec
+	}
+	tag = strings.TrimSpace(strings.ReplaceAll(tag, `"`, ""))
 	if skipRU && ruTagRegex.MatchString(tag) {
 		return nil
 	}

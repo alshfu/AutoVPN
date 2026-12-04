@@ -68,3 +68,10 @@ func isAutostartOn() bool {
 func openBrowser(u string) {
 	exec.Command("xdg-open", u).Start()
 }
+
+// На Linux TUN обычно требует root/CAP_NET_ADMIN — запускаем как есть; при EPERM движок откатит на socks.
+func startPrivilegedSingbox(bin, cfg, logFile, pidFile string) error {
+	return fmt.Errorf("запусти AutoVPN от root для TUN, либо переключись на socks")
+}
+
+func stopPrivilegedSingbox(cfg, pidFile string) {}

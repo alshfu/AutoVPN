@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const maxChannels = 400
+const maxChannels = 600
 
 // Принцип: подписка -> отсев -> sing-box -> самый быстрый -> самолечение.
 type Engine struct {
@@ -120,8 +120,25 @@ func (e *Engine) outboundDict(c Channel) map[string]any {
 			t["service_name"] = c.Service
 		}
 		o["transport"] = t
+	} else if c.Net == "httpupgrade" {
+		t := map[string]any{"type": "httpupgrade"}
+		if c.Path != "" {
+			t["path"] = c.Path
+		}
+		if c.HostHeader != "" {
+			t["host"] = c.HostHeader
+		}
+		o["transport"] = t
 	}
 	return o
+}
+
+func routeExcludeAddresses() []string {
+	ex := []string{
+		"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+		"127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "255.255.255.255/32",
+	}
+	return ex
 }
 
 func (e *Engine) writeConfigLocked() string {
@@ -134,6 +151,17 @@ func (e *Engine) writeConfigLocked() string {
 		tags = append(tags, c.Tag)
 		outs = append(outs, e.outboundDict(c))
 	}
+	inbounds := []any{map[string]any{"type": "mixed", "tag": "in",
+		"listen": "127.0.0.1", "listen_port": e.settings.ProxyPort}}
+	if e.settings.TunnelMode == "tun" {
+		tun := map[string]any{
+			"type": "tun", "tag": "tun-in",
+			"address": []any{"172.19.0.1/30"}, "mtu": 1420,
+			"auto_route": true, "strict_route": false, "stack": "system",
+			"route_exclude_address": routeExcludeAddresses(),
+		}
+		inbounds = append([]any{tun}, inbounds...)
+	}
 	cfg := map[string]any{
 		"log": map[string]any{"level": "warn"},
 		"experimental": map[string]any{
@@ -144,8 +172,7 @@ func (e *Engine) writeConfigLocked() string {
 			"cache_file": map[string]any{"enabled": true,
 				"path": filepath.Join(supportDir, "cache.db")},
 		},
-		"inbounds": []any{map[string]any{"type": "mixed", "tag": "in",
-			"listen": "127.0.0.1", "listen_port": e.settings.ProxyPort}},
+		"inbounds": inbounds,
 		"outbounds": append([]any{
 			map[string]any{"type": "selector", "tag": "proxy",
 				"outbounds": append([]any{"auto"}, tags...), "default": "auto"},
@@ -154,8 +181,11 @@ func (e *Engine) writeConfigLocked() string {
 				"tolerance": 100},
 			map[string]any{"type": "direct", "tag": "direct"},
 		}, outs...),
-		"route": map[string]any{"final": "proxy",
-			"rules": []any{map[string]any{"ip_is_private": true, "outbound": "direct"}}},
+		"route": map[string]any{
+			"final":                 "proxy",
+			"auto_detect_interface": true,
+			"rules":                 []any{map[string]any{"ip_is_private": true, "outbound": "direct"}},
+		},
 	}
 	d, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
@@ -180,7 +210,6 @@ func (e *Engine) startLocked() {
 		e.lastError = "нет каналов — добавь подписку"
 		return
 	}
-	// осиротевший sing-box с нашим конфигом держит порты — убрать
 	killStalePID()
 	time.Sleep(300 * time.Millisecond)
 	if out, err := runCmd(bin, "check", "-c", cfg); err != nil || strings.TrimSpace(out) != "" {
@@ -188,14 +217,39 @@ func (e *Engine) startLocked() {
 		logf("%s", e.lastError)
 		return
 	}
+	logFile := filepath.Join(supportDir, "singbox.log")
+	pidFile := filepath.Join(supportDir, "singbox.pid")
+	e.expectStop = false
+	e.selected = "auto"
+
+	if e.settings.TunnelMode == "tun" {
+		if err := startPrivilegedSingbox(bin, cfg, logFile, pidFile); err != nil {
+			logf("TUN start failed: %v — fallback socks", err)
+			e.settings.TunnelMode = "socks"
+			e.settings.save()
+			cfg = e.writeConfigLocked()
+			e.lastError = "TUN недоступен — режим SOCKS: " + err.Error()
+		} else {
+			e.proc = nil
+			e.running = true
+			e.lastError = ""
+			logf("sing-box TUN запущен, каналов: %d", len(e.channels))
+			if e.settings.SystemProxyOn {
+				e.settings.SystemProxyOn = false
+				e.settings.save()
+				_ = setSystemProxy(false, e.settings.ProxyPort)
+			}
+			return
+		}
+	}
+
 	cmd := exec.Command(bin, "run", "-c", cfg, "--disable-color")
 	hideWindow(cmd)
-	lf, _ := os.Create(filepath.Join(supportDir, "singbox.log"))
+	lf, _ := os.Create(logFile)
 	if lf != nil {
 		cmd.Stdout = lf
 		cmd.Stderr = lf
 	}
-	e.expectStop = false
 	if err := cmd.Start(); err != nil {
 		e.lastError = "не удалось запустить sing-box: " + err.Error()
 		logf("%s", e.lastError)
@@ -204,9 +258,10 @@ func (e *Engine) startLocked() {
 	writePID(cmd.Process.Pid)
 	e.proc = cmd
 	e.running = true
-	e.lastError = ""
-	e.selected = "auto"
-	logf("sing-box запущен, каналов: %d", len(e.channels))
+	if e.lastError == "" {
+		e.lastError = ""
+	}
+	logf("sing-box SOCKS запущен, каналов: %d", len(e.channels))
 	go func(dead *exec.Cmd) {
 		err := dead.Wait()
 		if lf != nil {
@@ -236,6 +291,9 @@ func (e *Engine) startLocked() {
 
 func (e *Engine) stopLocked() {
 	e.expectStop = true
+	cfg := filepath.Join(supportDir, "singbox.json")
+	pidFile := filepath.Join(supportDir, "singbox.pid")
+	stopPrivilegedSingbox(cfg, pidFile)
 	if e.proc != nil && e.proc.Process != nil {
 		e.proc.Process.Kill()
 	}
@@ -440,11 +498,10 @@ func (e *Engine) Probe() {
 	}
 	// пнуть групповой тест; результаты сами лягут в history каждого прокси
 	u := url.QueryEscape("https://www.gstatic.com/generate_204")
-	e.api("GET", "/group/auto/delay?timeout=5000&url="+u, nil, 15*time.Second)
-	// ждать, пока число живых стабилизируется (два одинаковых замера подряд)
+	e.api("GET", "/group/auto/delay?timeout=8000&url="+u, nil, 180*time.Second)
 	var d map[string]int
 	last, stable := -1, 0
-	for i := 0; i < 18; i++ {
+	for i := 0; i < 36; i++ {
 		time.Sleep(5 * time.Second)
 		d = e.readDelays()
 		if len(d) == last && len(d) > 0 {
@@ -461,40 +518,29 @@ func (e *Engine) Probe() {
 	e.mu.Lock()
 	e.busy = ""
 	e.delays = d
-	alive := e.channels[:0:0]
+	aliveN := 0
 	for _, c := range e.channels {
 		if _, ok := d[c.Tag]; ok {
-			alive = append(alive, c)
+			aliveN++
 		}
 	}
-	deadCount := len(e.channels) - len(alive)
-	// защита как на роутере: если умерли все — это сбой интернета, не каналов
-	if deadCount > 0 && len(alive) > 0 {
-		e.channels = alive
-		e.saveChannelsLocked()
-		logf("проверка: живых %d, удалено мёртвых %d", len(alive), deadCount)
-		e.startLocked() // пересобрать конфиг без мёртвых
+	// как V2Box: список не чистим и не перезапускаем после каждого замера
+	logf("проверка: живых %d из %d (список не чистим)", aliveN, len(e.channels))
+	if aliveN == 0 {
+		e.lastError = "живых 0 — с голого ISP сервера могут не отвечать (V2Box часто мерит через свой VPN)"
 	} else {
-		logf("проверка: живых %d из %d", len(alive), len(e.channels))
+		e.lastError = ""
 	}
-	e.lastError = ""
 	minCh := e.settings.MinChannels
 	sinceRefresh := time.Since(e.lastSubRefresh)
+	tested := len(d)
 	e.mu.Unlock()
 
 	e.refreshNow()
 	e.checkIP()
 
-	e.mu.Lock()
-	nowCh := e.now
-	e.mu.Unlock()
-	// мало живых — обновить подписку (кулдаун 10 мин);
-	// но если замеров нет, а туннель работает — это сбой замера, не каналов
-	if len(alive) == 0 && nowCh != "" {
-		return
-	}
-	if len(alive) < minCh && sinceRefresh > 10*time.Minute {
-		logf("AUTO-HEAL живых %d < %d — обновляю подписку", len(alive), minCh)
+	if tested > 0 && aliveN < minCh && sinceRefresh > 10*time.Minute {
+		logf("AUTO-HEAL живых %d < %d — обновляю подписку", aliveN, minCh)
 		e.RefreshSubscription(true)
 	}
 }

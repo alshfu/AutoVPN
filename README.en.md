@@ -49,7 +49,11 @@ Same engine everywhere: sing-box with a urltest group, liveness read from each p
 - 📋 **Multiple subscriptions** — add your own URLs, toggle them, plus 5 built-in popular public lists
 - 💀 **Dead-channel pruning** — unresponsive channels get deleted (with the safety valve)
 - 🏥 **Self-healing** — fewer than 4 live channels, or tunnel down → subscriptions re-fetched automatically
-- 🖥 **System proxy** — one button routes the whole OS through the tunnel
+- 💾 **Working-state protection** — fetch failures keep the cached channels; unchanged lists do not restart the tunnel, and new configs are validated before the old one stops
+- 👥 **Shadow mode** — a separate background engine refreshes subscriptions and keeps a live standby without changing the active connection; standby activation is manual only
+- 🛡 **TUN mode** (macOS) — its own utun, all traffic goes through the tunnel; asks for the admin password once to install a helper daemon. SOCKS stays as the fallback mode
+- 🧩 **Xray + sing-box** (macOS, since 1.5.0) — Xray handles every VLESS transport including xhttp, sing-box does urltest/TUN; up to 600 channels
+- 🖥 **System proxy** — for SOCKS mode: one button routes the whole OS through the tunnel
 - 🧬 **Native** — Swift and Go; no Electron, no Python
 - 🌚 **Neon UI** — status orb, ping bars, click a channel to pin it
 

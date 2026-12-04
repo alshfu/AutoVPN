@@ -43,7 +43,7 @@ enum SystemProxy {
             return false
         }
         if on {
-            run("/usr/sbin/networksetup", ["-setsocksfirewallproxy", svc, "127.0.0.1", "\(PROXY_PORT)"], timeout: 10)
+            run("/usr/sbin/networksetup", ["-setsocksfirewallproxy", svc, "127.0.0.1", "\(MAIN_PROXY_PORT)"], timeout: 10)
             run("/usr/sbin/networksetup", ["-setsocksfirewallproxystate", svc, "on"], timeout: 10)
         } else {
             run("/usr/sbin/networksetup", ["-setsocksfirewallproxystate", svc, "off"], timeout: 10)

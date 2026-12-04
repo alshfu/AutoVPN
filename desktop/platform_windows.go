@@ -96,3 +96,9 @@ func openBrowser(u string) {
 	hideWindow(cmd)
 	cmd.Start()
 }
+
+func startPrivilegedSingbox(bin, cfg, logFile, pidFile string) error {
+	return fmt.Errorf("TUN на Windows: запусти от администратора (WinTUN); пока используй socks")
+}
+
+func stopPrivilegedSingbox(cfg, pidFile string) {}

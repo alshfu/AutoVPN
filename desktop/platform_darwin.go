@@ -4,7 +4,9 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -124,4 +126,54 @@ func isAutostartOn() bool { return false }
 
 func openBrowser(u string) {
 	exec.Command("/usr/bin/open", u).Start()
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// startPrivilegedSingbox поднимает TUN от root через osascript (диалог пароля).
+func startPrivilegedSingbox(bin, cfg, logFile, pidFile string) error {
+	script := fmt.Sprintf(`#!/bin/bash
+set -e
+/usr/bin/pkill -f %s 2>/dev/null || true
+/bin/sleep 0.3
+/usr/bin/nohup %s run -c %s --disable-color >>%s 2>&1 &
+echo $! > %s
+echo $!
+`, shellQuote("sing-box run -c "+cfg), shellQuote(bin), shellQuote(cfg), shellQuote(logFile), shellQuote(pidFile))
+	startSh := filepath.Join(supportDir, "singbox-start.sh")
+	if err := os.WriteFile(startSh, []byte(script), 0o755); err != nil {
+		return err
+	}
+	asa := fmt.Sprintf(`do shell script "/bin/bash %s" with administrator privileges`, shellQuote(startSh))
+	out, err := exec.Command("/usr/bin/osascript", "-e", asa).CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("%s", msg)
+	}
+	return nil
+}
+
+func stopPrivilegedSingbox(cfg, pidFile string) {
+	// пароль админа нужен только если sing-box действительно запущен от root (TUN)
+	d, err := os.ReadFile(pidFile)
+	if err != nil {
+		return
+	}
+	pid := strings.TrimSpace(string(d))
+	if _, err := strconv.Atoi(pid); err != nil {
+		return
+	}
+	owner, _ := exec.Command("/bin/ps", "-o", "user=", "-p", pid).Output()
+	if strings.TrimSpace(string(owner)) != "root" {
+		return
+	}
+	cmd := fmt.Sprintf(`pid=$(cat %s 2>/dev/null); /bin/kill $pid 2>/dev/null; /usr/bin/pkill -f %s 2>/dev/null; /bin/rm -f %s`,
+		shellQuote(pidFile), shellQuote("sing-box run -c "+cfg), shellQuote(pidFile))
+	asa := fmt.Sprintf(`do shell script %s with administrator privileges`, shellQuote(cmd))
+	_ = exec.Command("/usr/bin/osascript", "-e", asa).Run()
 }

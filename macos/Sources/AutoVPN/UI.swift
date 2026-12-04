@@ -131,15 +131,30 @@ struct RootView: View {
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundColor(Neon.red)
                         .lineLimit(2)
+                } else if model.s.shadowMode {
+                    Text("фон: \(model.s.delays.count) живых • активное подключение не меняется")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(Neon.dim)
+                        .lineLimit(2)
+                } else if !model.s.vpnConflict.isEmpty && model.s.tunnelMode == "tun" {
+                    Text("⚠ лучше отключи \(model.s.vpnConflict) — AutoVPN TUN сам ведёт трафик")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(Neon.amber)
+                        .lineLimit(2)
                 } else if !model.s.vpnConflict.isEmpty {
                     Text("⚠ отключи \(model.s.vpnConflict) — он перехватывает трафик")
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundColor(Neon.amber)
                         .lineLimit(2)
-                } else if model.s.running && !model.s.systemProxyOn {
-                    Text("включи «СИСТ. ПРОКСИ» чтобы браузер шёл через VPN")
+                } else if model.s.running && model.s.tunnelMode == "socks" && !model.s.systemProxyOn {
+                    Text("включи «СИСТ. ПРОКСИ» или режим TUN")
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundColor(Neon.amber)
+                        .lineLimit(2)
+                } else if model.s.running && model.s.tunnelMode == "tun" {
+                    Text("TUN: весь трафик через AutoVPN (пароль только при 1-й установке)")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(Neon.dim)
                         .lineLimit(2)
                 }
             }
@@ -156,17 +171,27 @@ struct RootView: View {
     }
 
     var statusTitle: String {
+        if model.s.shadowMode {
+            if !model.s.running { return "ТЕНЬ: ОЖИДАНИЕ" }
+            if model.s.failCount >= 2 { return "ТЕНЬ: ПРОВЕРКА…" }
+            return "ТЕНЬ: ЗАПАС ГОТОВ"
+        }
         if !model.s.running { return "ОТКЛЮЧЕНО" }
-        return model.s.failCount >= 2 ? "ПЕРЕКЛЮЧАЮСЬ…" : "ПОДКЛЮЧЕНО"
+        if model.s.failCount >= 2 { return "ПЕРЕКЛЮЧАЮСЬ…" }
+        return model.s.tunnelMode == "tun" ? "TUN ВКЛ" : "ПОДКЛЮЧЕНО"
     }
 
     // -------------------------------------------------- кнопка
 
     var connectButton: some View {
         Button {
-            model.s.running ? Engine.shared.disconnect() : Engine.shared.connect()
+            if model.s.shadowMode {
+                Engine.shared.setShadowMode(false)
+            } else {
+                model.s.running ? Engine.shared.disconnect() : Engine.shared.connect()
+            }
         } label: {
-            Text(model.s.running ? "ОТКЛЮЧИТЬ" : "ПОДКЛЮЧИТЬ")
+            Text(model.s.shadowMode ? "АКТИВИРОВАТЬ ЗАПАС" : (model.s.running ? "ОТКЛЮЧИТЬ" : "ПОДКЛЮЧИТЬ"))
                 .font(.system(size: 13, weight: .black, design: .monospaced))
                 .tracking(2)
                 .frame(maxWidth: .infinity)
@@ -187,30 +212,45 @@ struct RootView: View {
     // -------------------------------------------------- переключатели
 
     var togglesRow: some View {
-        HStack(spacing: 10) {
-            neonToggle("СИСТ. ПРОКСИ", on: model.s.systemProxyOn) {
-                let want = !model.s.systemProxyOn
-                let conflict = model.s.vpnConflict
-                DispatchQueue.global().async {
-                    if !conflict.isEmpty && want {
-                        Engine.shared.reportError("сначала отключи \(conflict)")
-                        return
-                    }
-                    if SystemProxy.set(on: want) {
-                        Engine.shared.setSystemProxyFlag(want)
-                    } else {
-                        Engine.shared.reportError("не удалось \(want ? "включить" : "выключить") системный прокси")
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                neonToggle("TUN", on: model.s.tunnelMode == "tun") {
+                    Engine.shared.setTunnelMode(model.s.tunnelMode == "tun" ? "socks" : "tun")
+                }
+                neonToggle("СИСТ. ПРОКСИ", on: model.s.systemProxyOn) {
+                    let want = !model.s.systemProxyOn
+                    let conflict = model.s.vpnConflict
+                    DispatchQueue.global().async {
+                        if model.s.tunnelMode == "tun" && want {
+                            Engine.shared.reportError("в режиме TUN системный прокси не нужен")
+                            return
+                        }
+                        if !conflict.isEmpty && want {
+                            Engine.shared.reportError("сначала отключи \(conflict)")
+                            return
+                        }
+                        if SystemProxy.set(on: want) {
+                            Engine.shared.setSystemProxyFlag(want)
+                        } else {
+                            Engine.shared.reportError("не удалось \(want ? "включить" : "выключить") системный прокси")
+                        }
                     }
                 }
             }
-            neonToggle("АВТОЗАПУСК", on: model.loginItem) {
-                guard #available(macOS 13.0, *) else { return }
-                if SMAppService.mainApp.status == .enabled {
-                    try? SMAppService.mainApp.unregister()
-                } else {
-                    try? SMAppService.mainApp.register()
+            HStack(spacing: 10) {
+                neonToggle("ТЕНЬ", on: model.s.shadowMode) {
+                    Engine.shared.setShadowMode(!model.s.shadowMode)
                 }
-                Engine.shared.poke()
+                neonToggle("АВТОЗАПУСК", on: model.loginItem) {
+                    guard #available(macOS 13.0, *) else { return }
+                    if SMAppService.mainApp.status == .enabled {
+                        try? SMAppService.mainApp.unregister()
+                    } else {
+                        try? SMAppService.mainApp.register()
+                    }
+                    Engine.shared.poke()
+                }
+                Spacer(minLength: 0)
             }
         }
     }
@@ -324,7 +364,7 @@ struct RootView: View {
                 .padding(.vertical, 2)
             }
             HStack(spacing: 6) {
-                TextField("https://… свой список vless", text: $newURL)
+                TextField("https://… список или vless:// seed", text: $newURL)
                     .textFieldStyle(.plain)
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundColor(.white)
@@ -333,7 +373,12 @@ struct RootView: View {
                     .overlay(RoundedRectangle(cornerRadius: 8)
                         .stroke(Neon.cyan.opacity(0.25), lineWidth: 1))
                 Button {
-                    let u = newURL.trimmingCharacters(in: .whitespaces)
+                    let u = newURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if u.hasPrefix("vless://") || u.hasPrefix("hy2://") || u.hasPrefix("hysteria2://") {
+                        Engine.shared.addPinnedLink(u)
+                        newURL = ""
+                        return
+                    }
                     guard u.hasPrefix("http") else { return }
                     let name = URL(string: u)?.host?
                         .replacingOccurrences(of: "raw.githubusercontent.com", with: "github") ?? "Свой список"

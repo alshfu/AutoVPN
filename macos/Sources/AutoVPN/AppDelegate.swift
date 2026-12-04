@@ -21,9 +21,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             UIModel.shared.apply(snap)
             self?.updateIcon(snap)
         }
+        Engine.shared.startNetworkMonitor()
         Engine.shared.poke()
 
-        // «наш принцип»: есть каналы — подключаемся, есть списки — качаем и подключаемся
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { _ in
+            Engine.shared.handleWake()
+        }
+
         let e = Engine.shared
         if !e.channels.isEmpty {
             e.connect()
@@ -31,7 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else if e.settings.subscriptions.contains(where: { $0.enabled }) {
             e.refreshSubscription()
         }
-        if e.settings.systemProxyOn {
+        if !e.settings.shadowMode && e.settings.systemProxyOn {
             DispatchQueue.global().async { _ = SystemProxy.set(on: true) }
         }
 
@@ -39,7 +45,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Engine.shared.healthTick()
         }
 
-        // отладочное окно для скриншота дизайна
         if ProcessInfo.processInfo.environment["AUTOVPN_WINDOW"] != nil {
             let w = NSWindow(contentRect: NSRect(x: 120, y: 120, width: 380, height: 660),
                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
@@ -55,7 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         if Engine.shared.settings.systemProxyOn { _ = SystemProxy.set(on: false) }
         Engine.shared.disconnect()
-        Thread.sleep(forTimeInterval: 0.3)
+        Thread.sleep(forTimeInterval: 0.5)
     }
 
     @objc func togglePopover() {
