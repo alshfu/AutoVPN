@@ -11,3 +11,24 @@ desktop/third_party/sing-box
 desktop/third_party/sing-box.exe
 desktop/third_party/sing-box-LICENSE
 desktop/third_party/sing-box.version
+
+# --- backup baseline ---
+node_modules/
+build/
+.venv/
+venv/
+__pycache__/
+*.pyc
+.idea/
+.gradle/
+.dart_tool/
+.pio/
+target/
+Pods/
+DerivedData/
+.next/
+coverage/
+*.log
+.env
+.env.*
+!.env.example
